@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dinámica inversa RRR en VR</title>
+<meta name="claude:search" content="Aplicación WebXR para Meta Quest 3 que muestra en 3D la dinámica inversa de un brazo robótico de tres articulaciones rotacionales (RRR). Anillos de color en cada motor separan el par en gravedad, inercia y Coriolis, y flechas muestran el peso y la fuerza inercial de cada eslabón. Se puede cambiar trayectoria, gravedad, velocidad y carga, o agarrar la pinza con el control. Laboratorio virtual en morado y naranja con panel de gráficas en vivo, también usable en escritorio y en realidad mixta.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Raleway:wght@400;600;700&family=Roboto+Slab:wght@600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#432f64;--ink:#ffffff;--or:#ff5900;--or2:#fd8103;--li:#cdb9ef;--mute:#cdb9ef;--slab:'Sharp Slab','Roboto Slab',Georgia,serif}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 Raleway,system-ui,sans-serif;overflow:hidden}
+canvas{display:block}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#hud{position:fixed;left:16px;top:16px;width:min(390px,calc(100% - 32px));background:rgba(67,47,100,.93);backdrop-filter:blur(8px);border:1px solid #5d428c;border-top:5px solid var(--or);border-radius:14px;padding:16px 18px;z-index:2}
+#hud h1{font:700 26px/1.08 var(--slab);margin:0 0 6px}
+#hud p{margin:0 0 12px;font-size:14px;color:var(--mute)}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+button{font:700 15px Raleway,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:0;background:var(--or);color:#fff;cursor:pointer}
+button.ghost{background:transparent;color:var(--ink);border:2px solid var(--li)}
+button:disabled{opacity:.4;cursor:not-allowed}
+button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#msg{font-size:13px;color:var(--or2);margin:10px 0 0}
+#msg:empty{display:none}
+#hint{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);font-size:13px;color:var(--mute);background:rgba(67,47,100,.88);padding:6px 14px;border-radius:999px;white-space:nowrap;z-index:2}
+#load{position:fixed;inset:0;display:grid;place-items:center;color:var(--mute);font-size:14px;z-index:1}
+@media(max-width:600px){#hint{white-space:normal;width:calc(100% - 32px);text-align:center}#hud p{display:none}#hud h1{font-size:21px}}
+</style>
+<div id="hud">
+  <h1>Dinámica inversa · Robot RRR</h1>
+  <p>Newton–Euler en tiempo real: mira cómo la gravedad y la inercia se reparten el par de cada motor. Hecha para Meta Quest 3; en escritorio se explora con el ratón.</p>
+  <div class="row">
+    <button id="bvr" disabled>Entrar en VR</button>
+    <button id="bar" class="ghost" disabled>Realidad mixta</button>
+  </div>
+  <p id="msg"></p>
+</div>
+<div id="hint">Arrastra para orbitar · arrastra la esfera de la pinza para moverla · clic en el panel izquierdo para cambiar opciones</div>
+<div id="load">Cargando el laboratorio 3D…</div>
+
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+
+/* ================= PHYSICS ================= */
+const P={h:0.45,L2:0.5,L3:0.4,tool:0.07,m1:4,m2:3,m3:2,r1:0.06,r2:0.045,r3:0.038};
+const add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]];
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+const mul=(a,s)=>[a[0]*s,a[1]*s,a[2]*s];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const mv=(M,v)=>[M[0]*v[0]+M[1]*v[1]+M[2]*v[2],M[3]*v[0]+M[4]*v[1]+M[5]*v[2],M[6]*v[0]+M[7]*v[1]+M[8]*v[2]];
+const mm=(A,B)=>{const o=new Array(9);for(let i=0;i<3;i++)for(let j=0;j<3;j++)o[3*i+j]=A[3*i]*B[j]+A[3*i+1]*B[3+j]+A[3*i+2]*B[6+j];return o};
+const rotY=a=>{const c=Math.cos(a),s=Math.sin(a);return[c,0,s,0,1,0,-s,0,c]};
+const rotZ=a=>{const c=Math.cos(a),s=Math.sin(a);return[c,-s,0,s,c,0,0,0,1]};
+const Iw=(R,d)=>{const o=new Array(9);for(let a=0;a<3;a++)for(let b=0;b<3;b++)o[3*a+b]=R[3*a]*d[0]*R[3*b]+R[3*a+1]*d[1]*R[3*b+1]+R[3*a+2]*d[2]*R[3*b+2];return o};
+const payR=mp=>mp>0?0.03+0.022*Math.cbrt(mp):0;
+
+function bodies(mp){
+  const Lp=P.L3+P.tool,rp=payR(mp),M3=P.m3+mp;
+  const cx=(P.m3*P.L3/2+mp*Lp)/M3, Is=0.4*mp*rp*rp;
+  const {m1,m2,m3,r1,r2,r3,h,L2,L3}=P;
+  const I3p=m3*(3*r3*r3+L3*L3)/12+m3*(L3/2-cx)**2+mp*(Lp-cx)**2+Is;
+  return{m:[m1,m2,M3],cx,
+    I:[[m1*(3*r1*r1+h*h)/12,m1*r1*r1/2,m1*(3*r1*r1+h*h)/12],
+       [m2*r2*r2/2,m2*(3*r2*r2+L2*L2)/12,m2*(3*r2*r2+L2*L2)/12],
+       [m3*r3*r3/2+Is,I3p,I3p]]};
+}
+
+/* Recursive Newton–Euler in the robot frame (Y up). Base acceleration = +g up includes gravity. */
+function rne(q,qd,qdd,g,B){
+  const R1=rotY(q[0]),R2=mm(R1,rotZ(q[1])),R3=mm(R2,rotZ(q[2])),R=[R1,R2,R3];
+  const z2=mv(R1,[0,0,1]),Z=[[0,1,0],z2,z2];
+  const p2=[0,P.h,0],p3=add(p2,mv(R2,[P.L2,0,0])),Pj=[[0,0,0],p2,p3];
+  const Cl=[[0,P.h/2,0],[P.L2/2,0,0],[B.cx,0,0]];
+  let w=[0,0,0],al=[0,0,0],ap=[0,g,0],pp=[0,0,0];
+  const F=[],N=[],rc=[],W=[],AL=[],AP=[];
+  for(let i=0;i<3;i++){
+    const d=sub(Pj[i],pp);
+    ap=add(ap,add(cross(al,d),cross(w,cross(w,d))));
+    const wz=mul(Z[i],qd[i]);
+    al=add(add(al,mul(Z[i],qdd[i])),cross(w,wz));
+    w=add(w,wz);
+    const r=mv(R[i],Cl[i]),ac=add(ap,add(cross(al,r),cross(w,cross(w,r)))),I=Iw(R[i],B.I[i]);
+    F.push(mul(ac,B.m[i]));N.push(add(mv(I,al),cross(w,mv(I,w))));
+    rc.push(r);W.push(w);AL.push(al);AP.push(ap);pp=Pj[i];
+  }
+  let f=[0,0,0],n=[0,0,0];const tau=[0,0,0];
+  for(let i=2;i>=0;i--){
+    const dn=i<2?sub(Pj[i+1],Pj[i]):[0,0,0];
+    n=add(add(N[i],n),add(cross(rc[i],F[i]),cross(dn,f)));
+    f=add(F[i],f);
+    tau[i]=dot(n,Z[i]);
+  }
+  return{tau,Pj,W,AL,AP,R};
+}
+const ptAcc=(K,i,pt)=>{const r=sub(pt,K.Pj[i]);return add(K.AP[i],add(cross(K.AL[i],r),cross(K.W[i],cross(K.W[i],r))))};
+
+/* Trajectories in warped time s; derivatives w.r.t. s */
+const WP=[[-1.1,0.15,-1.45],[-1.1,0.8,-1.6],[1.1,0.8,-1.6],[1.1,0.15,-1.45]];
+const SEQ=[[0,0,0.5],[0,1,0.8],[1,2,1.4],[2,3,0.8],[3,3,0.5],[3,2,0.8],[2,1,1.4],[1,0,0.8]];
+const SEQT=SEQ.reduce((a,x)=>a+x[2],0);
+const SIN=[[0,1.1,0.9,0],[0.55,0.45,1.3,0],[-1.1,0.6,1.9,0.8]];
+function traj(m,s){
+  if(m===0){
+    let t=((s%SEQT)+SEQT)%SEQT;
+    for(const [a,b,T] of SEQ){
+      if(t<=T){const u=t/T,A=WP[a],Bq=WP[b];
+        const p=10*u**3-15*u**4+6*u**5,v=(30*u**2-60*u**3+30*u**4)/T,ac=(60*u-180*u**2+120*u**3)/(T*T);
+        return{q:A.map((x,i)=>x+(Bq[i]-x)*p),qd:A.map((x,i)=>(Bq[i]-x)*v),qdd:A.map((x,i)=>(Bq[i]-x)*ac)};}
+      t-=T;
+    }
+    return{q:WP[0].slice(),qd:[0,0,0],qdd:[0,0,0]};
+  }
+  if(m===1){
+    return{q:SIN.map(([c,A,w,f])=>c+A*Math.sin(w*s+f)),qd:SIN.map(([c,A,w,f])=>A*w*Math.cos(w*s+f)),qdd:SIN.map(([c,A,w,f])=>-A*w*w*Math.sin(w*s+f))};
+  }
+  const w=2.2;
+  return{q:[1.6*s,0.5+0.35*Math.sin(w*s),-0.9+0.3*Math.sin(w*s+1.2)],
+         qd:[1.6,0.35*w*Math.cos(w*s),0.3*w*Math.cos(w*s+1.2)],
+         qdd:[0,-0.35*w*w*Math.sin(w*s),-0.3*w*w*Math.sin(w*s+1.2)]};
+}
+function ik(t,qc){
+  const L2=P.L2,Le=P.L3+P.tool;
+  let q1=qc[0];const r0=Math.hypot(t[0],t[2]);
+  if(r0>0.04){q1=Math.atan2(-t[2],t[0]);while(q1-qc[0]>Math.PI)q1-=2*Math.PI;while(q1-qc[0]<-Math.PI)q1+=2*Math.PI;}
+  let rr=r0,yy=Math.max(t[1],0.06)-P.h;
+  const d=Math.hypot(rr,yy),mx=L2+Le-0.01;
+  if(d>mx){rr*=mx/d;yy*=mx/d;}
+  const c3=Math.max(-1,Math.min(1,(rr*rr+yy*yy-L2*L2-Le*Le)/(2*L2*Le)));
+  const q3=-Math.acos(c3),q2=Math.atan2(yy,rr)-Math.atan2(Le*Math.sin(q3),L2+Le*Math.cos(q3));
+  return[q1,q2,q3];
+}
+function fkTool(q){const a=q[1],b=q[1]+q[2],Lp=P.L3+P.tool,r=P.L2*Math.cos(a)+Lp*Math.cos(b);return[r*Math.cos(q[0]),P.h+P.L2*Math.sin(a)+Lp*Math.sin(b),-r*Math.sin(q[0])]}
+/* ================= END PHYSICS ================= */
+
+const MODES=['Pick & place','Barrido senoidal','Giro + Coriolis','Manual (agarrar)'];
+const GRAV=[['Tierra',9.81],['Marte',3.71],['Luna',1.62],['Sin gravedad',0]];
+const SPEEDS=[0.25,0.5,1,1.5,2];
+const LOADS=[0,1,2.5,5];
+const SCALE=[15,50,15];
+const JN=['base · eje vertical','hombro','codo'];
+const COL={G:'#0f66ab',M:'#ff5900',C:'#cdb9ef',T:'#ffffff'};
+const MINT='#fd8103';
+const S={mode:0,gi:0,si:2,li:1,forces:true,paused:false};
+
+const hot=window.claude?.hot;
+hot?.snapshot?.(()=>({S}));
+hot?.ready?hot.ready(boot):boot(hot?.data??{});
+
+function boot(d){
+  if(d&&d.S)Object.assign(S,d.S,{paused:false});
+  start();
+}
+
+function start(){
+/* ---------- renderer / scene ---------- */
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.xr.enabled=true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+document.getElementById('load').remove();
+
+const scene=new THREE.Scene();
+const BG=new THREE.Color('#432f64');
+scene.background=BG;
+scene.fog=new THREE.Fog(BG,6,16);
+const camera=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,0.02,50);
+const controls=new OrbitControls(camera,renderer.domElement);
+controls.target.set(0,1.1,-1.15);controls.enableDamping=true;controls.maxDistance=6;controls.minDistance=0.5;
+function placeCam(){const a=innerWidth/innerHeight;camera.position.set(0.25,1.6,1.15+Math.max(0,1.3-a)*1.6);camera.lookAt(controls.target)}
+placeCam();
+
+scene.add(new THREE.HemisphereLight(0xffffff,0x432f64,1.15));
+const key=new THREE.DirectionalLight(0xffffff,1.8);key.position.set(2,4,2);scene.add(key);
+const rim=new THREE.DirectionalLight(0xcdb9ef,0.7);rim.position.set(-3,2,-4);scene.add(rim);
+
+const env=new THREE.Group();scene.add(env);
+const floor=new THREE.Mesh(new THREE.CircleGeometry(9,64),new THREE.MeshStandardMaterial({color:'#3a2959',roughness:.95}));
+floor.rotation.x=-Math.PI/2;env.add(floor);
+const grid=new THREE.GridHelper(18,36,0x5d428c,0x4a3570);grid.position.y=0.002;env.add(grid);
+const ring=new THREE.Mesh(new THREE.RingGeometry(1.55,1.58,96),new THREE.MeshBasicMaterial({color:MINT,transparent:true,opacity:.35}));
+ring.rotation.x=-Math.PI/2;ring.position.set(0,0.004,-1.25);env.add(ring);
+
+/* ---------- materials ---------- */
+const mLink=new THREE.MeshStandardMaterial({color:'#cdb9ef',roughness:.42,metalness:.08});
+const mDark=new THREE.MeshStandardMaterial({color:'#444444',roughness:.55,metalness:.35});
+const mMint=new THREE.MeshStandardMaterial({color:MINT,emissive:'#7a2a00',roughness:.4});
+const mTable=new THREE.MeshStandardMaterial({color:'#5d428c',roughness:.7,metalness:.15});
+const mSteel=new THREE.MeshStandardMaterial({color:'#9aa3ad',roughness:.28,metalness:.55});
+
+/* ---------- table ---------- */
+const TABLE_Y=0.75;
+const table=new THREE.Group();table.position.set(0,0,-1.25);scene.add(table);
+const top=new THREE.Mesh(new THREE.BoxGeometry(1.6,0.05,1.4),mTable);top.position.y=TABLE_Y-0.025;table.add(top);
+for(const [x,z] of [[-0.72,-0.62],[0.72,-0.62],[-0.72,0.62],[0.72,0.62]]){const l=new THREE.Mesh(new THREE.BoxGeometry(0.05,TABLE_Y-0.05,0.05),mDark);l.position.set(x,(TABLE_Y-0.05)/2,z);table.add(l)}
+
+/* ---------- robot ---------- */
+const robot=new THREE.Group();robot.position.set(0,TABLE_Y,-1.25);scene.add(robot);
+const pads=[WP[0],WP[3]].map((w,i)=>{const p=fkTool(w);const m=new THREE.Mesh(new THREE.BoxGeometry(0.17,0.008,0.17),i?mLink:mMint);m.position.set(p[0],0.004,p[2]);robot.add(m);return m});
+const base=new THREE.Mesh(new THREE.CylinderGeometry(0.13,0.15,0.06,40),mDark);base.position.y=0.03;robot.add(base);
+const j1=new THREE.Group();robot.add(j1);
+const col=new THREE.Mesh(new THREE.CylinderGeometry(P.r1,P.r1*1.15,P.h-0.06,32),mLink);col.position.y=0.06+(P.h-0.06)/2;j1.add(col);
+const collar=new THREE.Mesh(new THREE.CylinderGeometry(0.085,0.085,0.03,32),mMint);collar.position.y=0.075;j1.add(collar);
+function housing(parent,x,y,r,len){const g=new THREE.Group();g.position.set(x,y,0);
+  const c=new THREE.Mesh(new THREE.CylinderGeometry(r,r,len,36),mDark);c.rotation.x=Math.PI/2;g.add(c);
+  for(const s of [-1,1]){const cap=new THREE.Mesh(new THREE.CylinderGeometry(r*0.6,r*0.6,0.006,30),mMint);cap.rotation.x=Math.PI/2;cap.position.z=s*(len/2+0.003);g.add(cap)}
+  parent.add(g);return g}
+housing(j1,0,P.h,0.075,0.17);
+const j2=new THREE.Group();j2.position.set(0,P.h,0);j1.add(j2);
+const l2=new THREE.Mesh(new THREE.CapsuleGeometry(P.r2,P.L2,8,24),mLink);l2.rotation.z=-Math.PI/2;l2.position.x=P.L2/2;j2.add(l2);
+housing(j2,P.L2,0,0.06,0.14);
+const j3=new THREE.Group();j3.position.set(P.L2,0,0);j2.add(j3);
+const l3=new THREE.Mesh(new THREE.CapsuleGeometry(P.r3,P.L3,8,24),mLink);l3.rotation.z=-Math.PI/2;l3.position.x=P.L3/2;j3.add(l3);
+const flange=new THREE.Mesh(new THREE.CylinderGeometry(0.045,0.045,0.03,28),mDark);flange.rotation.z=Math.PI/2;flange.position.x=P.L3+0.01;j3.add(flange);
+const fingers=[-1,1].map(s=>{const f=new THREE.Mesh(new THREE.BoxGeometry(0.085,0.022,0.014),mDark);f.position.set(P.L3+0.065,0,s*0.03);j3.add(f);return f});
+const payload=new THREE.Mesh(new THREE.SphereGeometry(1,32,20),mSteel);payload.position.x=P.L3+P.tool;j3.add(payload);
+const grabS=new THREE.Mesh(new THREE.SphereGeometry(0.1,20,14),new THREE.MeshBasicMaterial({color:MINT,transparent:true,opacity:0,depthWrite:false}));
+grabS.position.x=P.L3+P.tool;j3.add(grabS);
+const comMat=new THREE.MeshBasicMaterial({color:'#ffffff'});
+const coms=[0,1,2].map(()=>{const m=new THREE.Mesh(new THREE.SphereGeometry(0.016,14,10),comMat);robot.add(m);return m});
+
+/* ---------- torque arcs ---------- */
+const MAXA=Math.PI*1.85,SEG=72,RAD=8;
+function arcGeom(R,t){const pos=[],idx=[];
+  for(let i=0;i<=SEG;i++){const th=i/SEG*MAXA,c=Math.cos(th),s=Math.sin(th);
+    for(let j=0;j<=RAD;j++){const ph=j/RAD*Math.PI*2,cp=Math.cos(ph);pos.push((R+t*cp)*c,(R+t*cp)*s,t*Math.sin(ph))}}
+  for(let i=0;i<SEG;i++)for(let j=0;j<RAD;j++){const a=i*(RAD+1)+j,b=a+RAD+1;idx.push(a,b,a+1,b,b+1,a+1)}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setIndex(idx);return g}
+function mkArc(parent,R,t,c){const g=new THREE.Group();const m=new THREE.MeshBasicMaterial({color:c,side:THREE.DoubleSide});
+  const a=new THREE.Mesh(arcGeom(R,t),m),h=new THREE.Mesh(new THREE.ConeGeometry(t*2.6,t*7,12),m);g.add(a,h);parent.add(g);
+  g.upd=f=>{f=Math.max(-1,Math.min(1,f));const k=Math.round(Math.abs(f)*SEG);if(k<1){g.visible=false;return}
+    g.visible=true;a.geometry.setDrawRange(0,k*RAD*6);const th=k/SEG*MAXA;h.position.set(R*Math.cos(th),R*Math.sin(th),0);h.rotation.z=th;g.scale.y=f<0?-1:1};
+  return g}
+function arcSet(parent,x,y,rx){const g=new THREE.Group();g.position.set(x,y,0);g.rotation.x=rx;parent.add(g);
+  return[mkArc(g,.108,.0065,COL.G),mkArc(g,.132,.0065,COL.M),mkArc(g,.156,.0065,COL.C),mkArc(g,.186,.011,COL.T)]}
+const arcs=[arcSet(robot,0,0.2,-Math.PI/2),arcSet(j1,0,P.h,0),arcSet(j2,P.L2,0,0)];
+
+/* ---------- force arrows ---------- */
+const FS=0.008,UP=new THREE.Vector3(0,1,0),tv=new THREE.Vector3();
+const shaftG=new THREE.CylinderGeometry(0.007,0.007,1,10).translate(0,0.5,0),headG=new THREE.ConeGeometry(0.02,0.05,14);
+function mkArrow(c){const g=new THREE.Group(),m=new THREE.MeshBasicMaterial({color:c});const sh=new THREE.Mesh(shaftG,m),hd=new THREE.Mesh(headG,m);g.add(sh,hd);robot.add(g);
+  g.upd=(o,v)=>{const L=Math.hypot(v[0],v[1],v[2])*FS;if(L<0.015||!S.forces){g.visible=false;return}
+    g.visible=true;const Lc=Math.min(L,0.7);g.position.set(o[0],o[1],o[2]);tv.set(v[0],v[1],v[2]).normalize();g.quaternion.setFromUnitVectors(UP,tv);
+    sh.scale.set(1,Math.max(Lc-0.05,0.001),1);hd.position.y=Math.max(Lc-0.05,0)+0.025};
+  return g}
+const gArr=[0,1,2].map(()=>mkArrow(COL.G)),iArr=[0,1,2].map(()=>mkArrow(COL.M));
+
+/* ---------- tool trail ---------- */
+const TN=180,trailPos=new Float32Array(TN*3);
+const trailG=new THREE.BufferGeometry();trailG.setAttribute('position',new THREE.BufferAttribute(trailPos,3));
+const trail=new THREE.Line(trailG,new THREE.LineBasicMaterial({color:MINT,transparent:true,opacity:.7}));trail.frustumCulled=false;robot.add(trail);
+let trailInit=false;
+
+/* ---------- labels ---------- */
+function mkLabel(){const c=document.createElement('canvas');c.width=320;c.height=96;const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;
+  const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:t,depthTest:false,transparent:true}));sp.scale.set(0.2,0.06,1);sp.renderOrder=10;robot.add(sp);
+  sp.draw=(n,v)=>{const x=c.getContext('2d');x.clearRect(0,0,320,96);x.fillStyle='rgba(67,47,100,.92)';x.beginPath();x.roundRect?x.roundRect(4,8,312,80,18):x.rect(4,8,312,80);x.fill();
+    x.font='700 40px "Sharp Slab","Roboto Slab",serif';x.fillStyle=MINT;x.textBaseline='middle';x.fillText('τ'+n,22,50);
+    x.fillStyle='#fff';x.font='600 36px Raleway,sans-serif';x.fillText(fmt(v)+' N·m',84,50);t.needsUpdate=true};
+  return sp}
+const labels=[mkLabel(),mkLabel(),mkLabel()];
+const fmt=v=>(v<0?'−':'+')+Math.abs(v).toFixed(1);
+
+/* ---------- control panel (canvas texture) ---------- */
+function mkPanel(x,ry){const c=document.createElement('canvas');c.width=c.height=1024;const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;
+  t.anisotropy=renderer.capabilities.getMaxAnisotropy();
+  const m=new THREE.Mesh(new THREE.PlaneGeometry(1.1,1.1),new THREE.MeshBasicMaterial({map:t}));m.position.set(x,1.45,-1.0);m.rotation.y=ry;scene.add(m);
+  const back=new THREE.Mesh(new THREE.PlaneGeometry(1.1,1.1),mDark);back.rotation.y=Math.PI;back.position.z=-0.002;m.add(back);
+  return{c,x:c.getContext('2d'),t,m}}
+const PL=mkPanel(-1.22,0.62),PR=mkPanel(1.22,-0.62);
+const BTN=[
+  {t:'Trayectoria',v:()=>MODES[S.mode]},
+  {t:'Gravedad',v:()=>GRAV[S.gi][0]+' · '+GRAV[S.gi][1].toFixed(2)},
+  {t:'Velocidad',v:()=>SPEEDS[S.si]+'×'},
+  {t:'Carga en la pinza',v:()=>LOADS[S.li]+' kg'},
+  {t:'Flechas de fuerza',v:()=>S.forces?'Visibles':'Ocultas'},
+  {t:'Simulación',v:()=>S.paused?'Reanudar':'Pausar'}];
+BTN.forEach((b,i)=>{b.x=30+(i%3)*326;b.y=842+Math.floor(i/3)*90;b.w=312;b.h=80});
+let hoverBtn=-1;
+const HN=240,hist=[0,1,2].map(()=>({G:[],M:[],C:[],T:[]}));
+function rr(c,x,y,w,h,r){c.beginPath();c.roundRect?c.roundRect(x,y,w,h,r):c.rect(x,y,w,h)}
+
+function drawPanel(){const c=PL.x;
+  c.fillStyle='#2a1d40';c.fillRect(0,0,1024,1024);c.fillStyle=MINT;c.fillRect(0,0,1024,8);
+  c.textBaseline='alphabetic';c.fillStyle='#fff';c.font='700 48px "Sharp Slab","Roboto Slab",serif';c.fillText('Dinámica inversa · RRR',32,70);
+  let x=32;c.font='600 33px Raleway,sans-serif';
+  for(const [s,k] of [['τ = ','#fff'],['M(q)q̈',COL.M],[' + ','#fff'],['C(q,q̇)q̇',COL.C],[' + ','#fff'],['G(q)',COL.G]]){c.fillStyle=k;c.fillText(s,x,120);x+=c.measureText(s).width}
+  c.font='400 23px Raleway,sans-serif';c.fillStyle='#cdb9ef';
+  c.fillText(`${MODES[S.mode]} · g ${GRAV[S.gi][1]} m/s² · carga ${LOADS[S.li]} kg · ${SPEEDS[S.si]}×${S.paused?' · en pausa':''}`,32,158);
+  for(let j=0;j<3;j++){const r0=176+j*220;
+    c.fillStyle='#35264f';c.fillRect(20,r0,984,208);
+    c.font='700 34px "Sharp Slab","Roboto Slab",serif';c.fillStyle=MINT;c.fillText('J'+(j+1),40,r0+44);
+    c.font='400 22px Raleway,sans-serif';c.fillStyle='#cdb9ef';c.fillText(JN[j],94,r0+42);
+    c.font='700 46px "Sharp Slab","Roboto Slab",serif';c.fillStyle='#fff';const s=fmt(D.T[j]);c.fillText(s,40,r0+98);
+    const w=c.measureText(s).width;c.font='400 22px Raleway,sans-serif';c.fillText(' N·m',40+w,r0+98);
+    [['Gravedad',D.G[j],COL.G],['Inercia',D.M[j],COL.M],['Coriolis',D.C[j],COL.C]].forEach(([n,v,k],i)=>{const y=r0+132+i*28;
+      c.fillStyle=k;c.beginPath();c.arc(48,y-7,7,0,7);c.fill();
+      c.fillStyle='#f3eefb';c.font='400 22px Raleway,sans-serif';c.fillText(n,64,y);
+      c.textAlign='right';c.fillText(fmt(v),300,y);c.textAlign='left';
+      c.fillStyle='#5d428c';c.fillRect(316,y-9,120,4);
+      const bw=Math.max(-1,Math.min(1,v/SCALE[j]))*58;c.fillStyle=k;c.fillRect(376+Math.min(0,bw),y-13,Math.abs(bw),12)});
+    const X=458,Y=r0+14,W=528,H=180,mid=Y+H/2;
+    c.strokeStyle='#5d428c';c.lineWidth=2;c.strokeRect(X,Y,W,H);c.beginPath();c.moveTo(X,mid);c.lineTo(X+W,mid);c.stroke();
+    for(const [kk,k,lw] of [['G',COL.G,2.5],['M',COL.M,2.5],['C',COL.C,2.5],['T',COL.T,4]]){const a=hist[j][kk];if(a.length<2)continue;
+      c.strokeStyle=k;c.lineWidth=lw;c.beginPath();
+      for(let i=0;i<a.length;i++){const xx=X+W-(a.length-1-i)*W/(HN-1),yy=mid-Math.max(-1,Math.min(1,a[i]/SCALE[j]))*(H/2-6);i?c.lineTo(xx,yy):c.moveTo(xx,yy)}c.stroke()}
+    c.fillStyle='#b6a5d6';c.font='400 20px Raleway,sans-serif';c.fillText('±'+SCALE[j]+' N·m',X+10,Y+26);c.textAlign='right';c.fillText('últimos 8 s',X+W-10,Y+H-10);c.textAlign='left';
+  }
+  BTN.forEach((b,i)=>{const h=hoverBtn===i;c.fillStyle=h?'#5d428c':'#35264f';rr(c,b.x,b.y,b.w,b.h,14);c.fill();
+    if(h){c.strokeStyle=MINT;c.lineWidth=3;c.stroke()}
+    c.fillStyle='#cdb9ef';c.font='400 20px Raleway,sans-serif';c.fillText(b.t,b.x+18,b.y+30);
+    c.fillStyle='#fff';c.font='600 27px Raleway,sans-serif';c.fillText(b.v(),b.x+18,b.y+64)});
+  PL.t.needsUpdate=true}
+
+function wrap(c,txt,x,y,mw,lh){const ws=txt.split(' ');let line='';for(const w of ws){const t=line?line+' '+w:w;if(c.measureText(t).width>mw&&line){c.fillText(line,x,y);y+=lh;line=w}else line=t}c.fillText(line,x,y);return y+lh}
+function drawInfo(){const c=PR.x;c.fillStyle='#2a1d40';c.fillRect(0,0,1024,1024);c.fillStyle=MINT;c.fillRect(0,0,1024,8);
+  c.fillStyle='#fff';c.font='700 48px "Sharp Slab","Roboto Slab",serif';c.fillText('Cómo leerlo',36,72);
+  let y=128;const h2=t=>{c.fillStyle=MINT;c.font='700 30px "Sharp Slab","Roboto Slab",serif';c.fillText(t,36,y);y+=40};
+  const body=(t,col='#f3eefb')=>{c.fillStyle=col;c.font='400 24px Raleway,sans-serif';y=wrap(c,t,36,y,950,33)};
+  const sw=(k,t)=>{c.fillStyle=k;rr(c,36,y-20,40,14,7);c.fill();c.fillStyle='#ffffff';c.font='400 24px Raleway,sans-serif';c.fillText(t,92,y-6);y+=36};
+  h2('Anillos en cada motor');
+  sw(COL.T,'Par total τ (anillo exterior, grueso)');sw(COL.G,'Gravedad G(q): sostener el peso');sw(COL.M,'Inercia M(q)q̈: acelerar la masa');sw(COL.C,'Coriolis y centrífuga C(q,q̇)q̇');
+  body('El largo del arco es proporcional al par; el sentido de giro indica el signo.','#cdb9ef');y+=12;
+  h2('Flechas en los eslabones');
+  sw(COL.G,'Peso m·g de cada eslabón y de la carga');sw(COL.M,'Fuerza inercial −m·a (d’Alembert)');y+=10;
+  h2('Controles en el Quest 3');
+  body('Gatillo sobre un botón del panel izquierdo: cambia la opción.');
+  body('Gatillo sobre la esfera de la pinza (cerca o con el rayo): agárrala y mueve el brazo. Suelta y verás solo la gravedad.');y+=10;
+  h2('Prueba esto');
+  body('Sin gravedad: los anillos azules desaparecen y queda la inercia.');
+  body('Velocidad 2×: la inercia crece con el cuadrado de la velocidad.');
+  body('Giro + Coriolis: el giro de la base acopla las tres articulaciones.');y+=10;
+  c.fillStyle='#b6a5d6';c.font='400 21px Raleway,sans-serif';
+  wrap(c,'Modelo: base 4 kg, h 0.45 m · brazo 3 kg, 0.50 m · antebrazo 2 kg, 0.40 m. Newton–Euler recursivo en cada cuadro.',36,Math.max(y,960),950,28);
+  PR.t.needsUpdate=true}
+
+/* ---------- simulation state ---------- */
+let q=traj(S.mode<3?S.mode:0,0).q,qd=[0,0,0],qdd=[0,0,0],qt=q.slice(),sT=0;
+const D={T:[0,0,0],G:[0,0,0],M:[0,0,0],C:[0,0,0]};
+let grabTarget=null;
+
+function setMode(m){S.mode=m;if(m<3){sT=0}else{qt=q.slice()}}
+function press(i){
+  if(i===0)setMode((S.mode+1)%4);
+  if(i===1)S.gi=(S.gi+1)%GRAV.length;
+  if(i===2)S.si=(S.si+1)%SPEEDS.length;
+  if(i===3)S.li=(S.li+1)%LOADS.length;
+  if(i===4)S.forces=!S.forces;
+  if(i===5)S.paused=!S.paused;
+  drawPanel()}
+
+function step(dt){
+  const sp=SPEEDS[S.si];
+  if(S.paused){qd=[0,0,0];qdd=[0,0,0];return}
+  if(S.mode<3){sT+=dt*sp;const T=traj(S.mode,sT);q=T.q;qd=T.qd.map(v=>v*sp);qdd=T.qdd.map(v=>v*sp*sp);return}
+  if(grabTarget)qt=ik(grabTarget,q);
+  const wn=7;
+  for(let i=0;i<3;i++){const a=wn*wn*(qt[i]-q[i])-2*wn*qd[i];qd[i]+=a*dt;q[i]+=qd[i]*dt;qdd[i]=a}
+}
+
+let lastG=null;
+function dyn(){
+  const mp=LOADS[S.li],g=GRAV[S.gi][1],B=bodies(mp);
+  const K=rne(q,qd,qdd,0,B),G=rne(q,[0,0,0],[0,0,0],g,B).tau,M=rne(q,[0,0,0],qdd,0,B).tau;
+  for(let i=0;i<3;i++){D.G[i]=G[i];D.M[i]=M[i];D.C[i]=K.tau[i]-M[i];D.T[i]=K.tau[i]+G[i]}
+  // visuals
+  j1.rotation.y=q[0];j2.rotation.z=q[1];j3.rotation.z=q[2];
+  const rp=payR(mp);payload.visible=mp>0;payload.scale.setScalar(rp||0.01);
+  fingers.forEach((f,k)=>f.position.z=(k?1:-1)*(Math.max(rp,0.018)+0.009));
+  arcs.forEach((set,j)=>{set[0].upd(D.G[j]/SCALE[j]);set[1].upd(D.M[j]/SCALE[j]);set[2].upd(D.C[j]/SCALE[j]);set[3].upd(D.T[j]/SCALE[j])});
+  const a=q[1],b=q[1]+q[2],c1=Math.cos(q[0]),s1=Math.sin(q[0]);
+  const u2=[c1*Math.cos(a),Math.sin(a),-s1*Math.cos(a)],u3=[c1*Math.cos(b),Math.sin(b),-s1*Math.cos(b)];
+  const p2=[0,P.h,0],p3=add(p2,mul(u2,P.L2));
+  const pts=[add(p2,mul(u2,P.L2/2)),add(p3,mul(u3,P.L3/2)),add(p3,mul(u3,P.L3+P.tool))];
+  const ms=[P.m2,P.m3,mp],li=[1,2,2];
+  pts.forEach((p,k)=>{
+    const m=ms[k];coms[k].position.set(p[0],p[1],p[2]);coms[k].visible=S.forces&&m>0&&k<2;
+    gArr[k].upd(p,[0,-m*g,0]);
+    iArr[k].upd(p,mul(ptAcc(K,li[k],p),-m))});
+  // trail
+  const tp=pts[2];
+  if(!trailInit){for(let i=0;i<TN;i++)trailPos.set(tp,i*3);trailInit=true}
+  trailPos.copyWithin(0,3);trailPos.set(tp,(TN-1)*3);trailG.attributes.position.needsUpdate=true;
+  labels[0].position.set(0,0.05,0.3);
+  labels[1].position.set(0,P.h+0.27,0);
+  labels[2].position.set(p3[0],p3[1]+0.24,p3[2]);
+}
+
+/* ---------- interaction ---------- */
+const ray=new THREE.Raycaster(),tmpM=new THREE.Matrix4(),wp=new THREE.Vector3();
+function hitTest(){const hs=ray.intersectObjects([PL.m,grabS],false);
+  for(const h of hs){
+    if(h.object===PL.m){const X=h.uv.x*1024,Y=(1-h.uv.y)*1024;const i=BTN.findIndex(b=>X>=b.x&&X<=b.x+b.w&&Y>=b.y&&Y<=b.y+b.h);return{type:'panel',btn:i,dist:h.distance}}
+    if(h.object===grabS)return{type:'grab',dist:h.distance}}
+  return null}
+function toLocal(v){return robot.worldToLocal(v.clone()).toArray()}
+
+// desktop mouse
+const ndc=new THREE.Vector2(),dragPlane=new THREE.Plane();let dragging=false,mouseHover=-1,mouseGrab=false;
+function setRayMouse(e){const r=renderer.domElement.getBoundingClientRect();ndc.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);ray.setFromCamera(ndc,camera)}
+renderer.domElement.addEventListener('pointerdown',e=>{if(renderer.xr.isPresenting)return;setRayMouse(e);const h=hitTest();
+  if(h?.type==='panel'&&h.btn>=0){press(h.btn);controls.enabled=false;return}
+  if(h?.type==='grab'){controls.enabled=false;dragging=true;if(S.mode!==3)setMode(3);
+    grabS.getWorldPosition(wp);dragPlane.setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()).negate(),wp);
+    renderer.domElement.setPointerCapture(e.pointerId);grabTarget=toLocal(wp)}},true);
+renderer.domElement.addEventListener('pointermove',e=>{if(renderer.xr.isPresenting)return;setRayMouse(e);
+  if(dragging){const p=new THREE.Vector3();if(ray.ray.intersectPlane(dragPlane,p))grabTarget=toLocal(p);return}
+  const h=hitTest();mouseHover=h?.type==='panel'?h.btn:-1;mouseGrab=h?.type==='grab';
+  renderer.domElement.style.cursor=(mouseHover>=0||mouseGrab)?'pointer':''});
+addEventListener('pointerup',()=>{dragging=false;grabTarget=null;controls.enabled=true});
+
+// XR controllers
+const ctrls=[0,1].map(i=>{
+  const c=renderer.xr.getController(i);scene.add(c);
+  const lg=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,0,0),new THREE.Vector3(0,0,-1)]);
+  const line=new THREE.Line(lg,new THREE.LineBasicMaterial({color:MINT,transparent:true,opacity:.8}));line.scale.z=3;c.add(line);
+  const dot=new THREE.Mesh(new THREE.SphereGeometry(0.012,12,8),new THREE.MeshBasicMaterial({color:MINT}));scene.add(dot);dot.visible=false;
+  const grip=renderer.xr.getControllerGrip(i);const body=new THREE.Mesh(new THREE.BoxGeometry(0.035,0.03,0.11),mDark);body.position.z=0.02;grip.add(body);scene.add(grip);
+  c.userData={line,dot,grab:null,src:null,hover:null};
+  c.addEventListener('connected',e=>c.userData.src=e.data);
+  c.addEventListener('disconnected',()=>c.userData.src=null);
+  const begin=()=>{const h=c.userData.hover;c.getWorldPosition(wp);const near=wp.distanceTo(grabS.getWorldPosition(new THREE.Vector3()))<0.14;
+    if(h?.type==='panel'&&h.btn>=0&&!near){press(h.btn);buzz(c,0.4,30);return}
+    if(near||h?.type==='grab'){if(S.mode!==3)setMode(3);c.userData.grab=near?{near:true}:{near:false,dist:h.dist};buzz(c,0.6,40)}};
+  const end=()=>{if(c.userData.grab){c.userData.grab=null;if(!ctrls.some(k=>k.userData.grab))grabTarget=null}};
+  c.addEventListener('selectstart',begin);c.addEventListener('selectend',end);
+  c.addEventListener('squeezestart',begin);c.addEventListener('squeezeend',end);
+  return c});
+function buzz(c,v,ms){try{c.userData.src?.gamepad?.hapticActuators?.[0]?.pulse(v,ms)}catch(e){}}
+function xrInteract(){let hov=-1,gh=false;
+  for(const c of ctrls){const u=c.userData;
+    tmpM.identity().extractRotation(c.matrixWorld);ray.ray.origin.setFromMatrixPosition(c.matrixWorld);ray.ray.direction.set(0,0,-1).applyMatrix4(tmpM);
+    const h=hitTest();u.hover=h;
+    if(h){u.line.scale.z=h.dist;u.dot.visible=true;u.dot.position.copy(ray.ray.origin).addScaledVector(ray.ray.direction,h.dist)}else{u.line.scale.z=3;u.dot.visible=false}
+    if(h?.type==='panel')hov=h.btn;if(h?.type==='grab')gh=true;
+    if(u.grab){const p=u.grab.near?ray.ray.origin.clone():ray.ray.origin.clone().addScaledVector(ray.ray.direction,u.grab.dist);grabTarget=toLocal(p);gh=true}}
+  return{hov,gh}}
+
+/* ---------- XR session buttons ---------- */
+const bvr=document.getElementById('bvr'),bar=document.getElementById('bar'),msg=document.getElementById('msg');
+let mixed=false;
+async function check(){
+  if(!navigator.xr){msg.textContent='Para entrar en VR abre esta página en el navegador del Meta Quest 3 (Meta Quest Browser). En escritorio puedes explorarla con el ratón.';return}
+  try{bvr.disabled=!(await navigator.xr.isSessionSupported('immersive-vr'))}catch(e){}
+  try{bar.disabled=!(await navigator.xr.isSessionSupported('immersive-ar'))}catch(e){}
+  if(bvr.disabled&&bar.disabled)msg.textContent='Este navegador no ofrece VR aquí. En el Quest 3 abre el archivo HTML alojado por HTTPS directamente (no incrustado).';
+}
+check();
+async function go(mode){
+  try{const s=await navigator.xr.requestSession(mode,{optionalFeatures:['local-floor','bounded-floor']});
+    mixed=mode==='immersive-ar';
+    if(mixed){scene.background=null;scene.fog=null;env.visible=false;renderer.setClearAlpha(0)}
+    s.addEventListener('end',()=>{mixed=false;scene.background=BG;scene.fog=new THREE.Fog(BG,6,16);env.visible=true;renderer.setClearAlpha(1);placeCam()});
+    await renderer.xr.setSession(s);
+  }catch(e){msg.textContent='No se pudo iniciar la sesión inmersiva ('+(e.name||'error')+'). Si estás dentro de un marco incrustado, abre el archivo HTML directamente en el navegador del Quest.'}
+}
+bvr.onclick=()=>go('immersive-vr');bar.onclick=()=>go('immersive-ar');
+
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+
+/* ---------- loop ---------- */
+const clock=new THREE.Clock();let accP=0,accH=0,accL=0,tAll=0;
+drawInfo();dyn();drawPanel();
+document.fonts?.ready?.then(()=>{drawInfo();drawPanel()});
+renderer.setAnimationLoop(()=>{
+  const dt=Math.min(clock.getDelta(),1/30);tAll+=dt;
+  let hov=mouseHover,gh=mouseGrab||dragging;
+  const xr=renderer.xr.isPresenting;
+  ctrls.forEach(c=>{c.userData.line.visible=xr;if(!xr)c.userData.dot.visible=false});
+  if(xr){const r=xrInteract();hov=r.hov;gh=r.gh}
+  if(hov!==hoverBtn){hoverBtn=hov;accP=1}
+  step(dt);dyn();
+  grabS.material.opacity=gh?0.28:(S.mode===3?0.08+0.06*Math.sin(tAll*3):0);
+  accH+=dt;if(accH>=1/30){accH=0;for(let j=0;j<3;j++){const h=hist[j];h.G.push(D.G[j]);h.M.push(D.M[j]);h.C.push(D.C[j]);h.T.push(D.T[j]);if(h.T.length>HN)for(const k in h)h[k].shift()}}
+  accP+=dt;if(accP>=1/12){accP=0;drawPanel()}
+  accL+=dt;if(accL>=0.1){accL=0;labels.forEach((l,j)=>l.draw(j+1,D.T[j]))}
+  if(!xr)controls.update();
+  renderer.render(scene,camera);
+});
+}
+</script>
+</body>
+</html>
